@@ -1,5 +1,11 @@
 # LunaLauncherOfflinePatch
 A patch that allow you add an offline account without having an Microsoft account in LunaLauncher.
+“lunalauncher在添加离线账号前强制添加microsoft账号，我有microsoft账号但是我也有反骨，如何在Lunalauncher安装完毕的情况下强行注入离线账号”
+“得到离线账户后依然要求microsoft登录，源码我放在了E:\LunaLauncher\LunaLauncherSourceCode，将“正版验证”都删掉，我讨厌正版验证”
+“将这个.py改成适合发在github上，给所有人用的形式”
+“弹了个黑框就没了，我要能看到运行结果”
+...各位，需要注意的是，这是我用deepseek+xqc式编程提示词做出来的，如果有非常难崩的bug还请多包涵，或者让deepseek再改改，反正LunaLauncher是开源的，能省一点token是一点。
+以下就是Deepseek给我生成的了。
 # LunaLauncher License Patch
 
 面向 **Windows x64 版 LunaLauncher** 的本地补丁工具，用于移除启动器端的 Microsoft 账号 / Minecraft 游戏所有权门槛，让离线账号可以直接添加并启动。
