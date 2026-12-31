@@ -12,6 +12,8 @@ A patch that allow you add an offline account without having an Microsoft accoun
 
 ...各位，需要注意的是，这是我用deepseek+xqc式编程提示词做出来的，如果有非常难崩的bug还请多包涵，或者让deepseek再改改，反正LunaLauncher是开源的，能省一点token是一点。
 
+我们都热爱并支持正版，只是我们充满了反骨，偏不想提前拉一个Microsoft账号出来，对吧？
+
 以下就是Deepseek给我生成的了。
 
 # LunaLauncher License Patch
@@ -27,6 +29,7 @@ A patch that allow you add an offline account without having an Microsoft accoun
 | LunaLauncher 版本 | `lunalauncher.exe` | `lunalauncher-cli.exe` | 状态 |
 |---|---|---|---|
 | `12.0.0-20261219` | 支持 | 支持 | 已测试 |
+| `12.0.0-20261229` | 支持 | 支持 | 已测试 |
 
 脚本不再按版本号限制：写入前用函数字节特征定位补丁点并核对状态，版本字符串只用于显示和备份目录名。若更新后函数布局变化到特征无法匹配，脚本会报错并保持文件不变。
 
