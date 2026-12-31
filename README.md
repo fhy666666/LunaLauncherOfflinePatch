@@ -28,7 +28,7 @@ A patch that allow you add an offline account without having an Microsoft accoun
 |---|---|---|---|
 | `12.0.0-20261219` | 支持 | 支持 | 已测试 |
 
-脚本在写入前会核对版本字符串和目标函数字节。遇到其他版本会直接拒绝修改，不会猜测偏移；启动器更新后若布局变化，需要先按新版本重新适配。
+脚本不再按版本号限制：写入前用函数字节特征定位补丁点并核对状态，版本字符串只用于显示和备份目录名。若更新后函数布局变化到特征无法匹配，脚本会报错并保持文件不变。
 
 ## 要求
 
@@ -121,7 +121,7 @@ E:\LunaLauncher\license-patch-backup\12.0.0-20261219\lunalauncher-cli.exe.orig
 
 ## 适配新版本
 
-不同版本的二进制布局会变化。适配新版本时，需要重新定位上述四个函数并更新脚本顶部的 `TARGETS` 表，同时更新 `README.md` 中的支持版本列表。欢迎提交 Pull Request。
+脚本通过字节特征定位四个补丁点，不依赖固定偏移；启动器小版本更新通常可以直接使用。若特征匹配失败，需要按新版本更新脚本中的签名（`_ANY_SIG`、`_CAN_SIG`、`_GATE_*`、`_DECIDE_*`）。欢迎提交 Pull Request。
 
 ## License
 

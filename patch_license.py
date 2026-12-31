@@ -42,9 +42,11 @@ BINARY_ORDER = ("lunalauncher.exe", "lunalauncher-cli.exe")
 MAIN_BINARY = "lunalauncher.exe"
 
 # ---------------------------------------------------------------------------
-# Patch definitions
+# Patch definitions (reference data for the tested build)
 #
-# Each entry maps a supported launcher version to per-binary RVAs.
+# Patching no longer looks entries up by version; sites are located at runtime
+# by signature (see resolve_sites). This table is kept as documentation of the
+# original 12.0.0-20261219 layout.
 #   any_account          : bool AccountList::anyAccountIsValid() -> return true
 #   can_add_offline      : bool AccountList::canAddOfflineAccount() -> return true
 #   create_offline_gate  : inline gate in AccountList::createOfflineAccount();
@@ -238,55 +240,152 @@ def _build_mode_stub(patch_rva: int, epilogue_rva: int) -> bytes:
     return code + b"\xe9" + struct.pack("<i", epilogue_rva - jump_from)
 
 
-def build_sites(version: str, filename: str) -> Tuple[PatchSite, ...]:
-    spec = TARGETS[version][filename]
+# ---------------------------------------------------------------------------
+# Signature-based site resolution
+#
+# The launcher version is no longer used to gate patching. Sites are located
+# directly from the instruction bytes. Relative call/jump/RIP displacements are
+# wildcarded so small rebuilds keep matching.
+# ---------------------------------------------------------------------------
 
-    any_rva, any_original = spec["any_account"]
-    can_rva, can_original = spec["can_add_offline"]
-    gate_rva, gate_original, gate_target = spec["create_offline_gate"]
-    decide_rva, decide_original, decide_epilogue = spec["decide_launch_mode"]
+_ANY_SIG = bytes.fromhex("48895c241048896c2418565741564881ecb0000000")
+_CAN_SIG = bytes.fromhex("40534883ec20488bd9")
 
-    gate_patch = b"\xe9" + struct.pack("<i", gate_target - (gate_rva + 5))
+_GATE_ORIGINAL_RE = re.compile(
+    rb"\xe8....\x84\xc0\x75.\x48\x8b.\x60\x48\x8b.\x68\x48\xc1\xe1\x04\x48\x03\xc8", re.S
+)
+_GATE_PATCHED_RE = re.compile(
+    rb"\xe9....\x84\xc0\x75.\x48\x8b.\x60\x48\x8b.\x68\x48\xc1\xe1\x04\x48\x03\xc8", re.S
+)
+_DECIDE_ORIGINAL_RE = re.compile(
+    rb"\xff\x15....\x4c\x8b\x78\x38\x48\x8b\x96\x10\x01\x00\x00", re.S
+)
+_DECIDE_PATCHED_PREFIX = bytes.fromhex("8b86d000000083f801b9000000000f44c880be4a01000000")
+_DECIDE_EPILOGUE_SIG = bytes.fromhex(
+    "488b9c24b00000004883c460415f415e415d415c5f5e5dc3"
+)
 
-    return (
-        PatchSite("anyAccountIsValid", any_rva, any_original, RET_TRUE),
-        PatchSite("canAddOfflineAccount", can_rva, can_original, RET_TRUE),
-        PatchSite("createOfflineAccount gate", gate_rva, gate_original, gate_patch),
-        PatchSite(
-            "decideLaunchMode",
-            decide_rva,
-            decide_original,
-            _build_mode_stub(decide_rva, decide_epilogue),
-        ),
+
+def _find_all(data: bytes, pattern: bytes, start: int = 0, end: Optional[int] = None) -> List[int]:
+    hits: List[int] = []
+    index = data.find(pattern, start)
+    while index != -1 and (end is None or index < end):
+        hits.append(index)
+        index = data.find(pattern, index + 1)
+    return hits
+
+
+def _offset_to_rva(sections: Sequence[Section], offset: int) -> int:
+    for section in sections:
+        if section.raw_offset <= offset < section.raw_offset + section.raw_size:
+            return section.virtual_address + (offset - section.raw_offset)
+    raise PatchError(f"file offset 0x{offset:x} is outside all sections")
+
+
+def _patched_flag_sig(original: bytes) -> bytes:
+    # Entry patches overwrite the first 3 bytes with "mov al, 1; ret"; the rest
+    # of the original signature stays untouched.
+    return RET_TRUE + original[3:]
+
+
+def _flag_state(data: bytes, offset: int, original: bytes) -> str:
+    if data[offset:offset + len(original)] == _patched_flag_sig(original):
+        return "patched"
+    if data[offset:offset + len(original)] == original:
+        return "original"
+    return "unknown"
+
+
+def resolve_sites(
+    data: bytes, sections: Sequence[Section]
+) -> Tuple[Tuple[PatchSite, ...], Dict[str, str]]:
+    """Locate the four patch sites by signature and classify their state."""
+    gate_offsets = {m.start() for m in _GATE_ORIGINAL_RE.finditer(data)}
+    gate_offsets |= {m.start() for m in _GATE_PATCHED_RE.finditer(data)}
+
+    any_patched_sig = _patched_flag_sig(_ANY_SIG)
+    can_patched_sig = _patched_flag_sig(_CAN_SIG)
+    any_candidates = sorted(set(_find_all(data, _ANY_SIG)) | set(_find_all(data, any_patched_sig)))
+
+    chain: Optional[Tuple[int, int, int]] = None
+    for any_off in any_candidates:
+        can_hits = _find_all(data, _CAN_SIG, any_off, any_off + 0x1000)
+        can_hits += _find_all(data, can_patched_sig, any_off, any_off + 0x1000)
+        for can_off in sorted(set(can_hits)):
+            window = [g for g in gate_offsets if can_off < g < can_off + 0x1000]
+            if window:
+                chain = (any_off, can_off, min(window))
+                break
+        if chain is not None:
+            break
+
+    if chain is None:
+        raise PatchError(
+            "could not locate the account / offline-account check chain in this launcher build"
+        )
+    any_off, can_off, gate_off = chain
+
+    any_rva = _offset_to_rva(sections, any_off)
+    can_rva = _offset_to_rva(sections, can_off)
+    gate_rva = _offset_to_rva(sections, gate_off)
+
+    states: Dict[str, str] = {
+        "anyAccountIsValid": _flag_state(data, any_off, _ANY_SIG),
+        "canAddOfflineAccount": _flag_state(data, can_off, _CAN_SIG),
+    }
+
+    if _GATE_ORIGINAL_RE.match(data, gate_off):
+        states["createOfflineAccount gate"] = "original"
+        disp = struct.unpack_from("<b", data, gate_off + 8)[0]
+        gate_target_rva = gate_rva + 9 + disp
+        gate_patch = b"\xe9" + struct.pack("<i", gate_target_rva - (gate_rva + 5))
+        gate_original = data[gate_off:gate_off + 9]
+    elif _GATE_PATCHED_RE.match(data, gate_off):
+        states["createOfflineAccount gate"] = "patched"
+        gate_patch = b""
+        gate_original = b""
+    else:
+        raise PatchError("unexpected bytes at createOfflineAccount gate")
+
+    decide_candidates = sorted(
+        {m.start() for m in _DECIDE_ORIGINAL_RE.finditer(data)}
+        | set(_find_all(data, _DECIDE_PATCHED_PREFIX))
     )
+    chosen: Optional[Tuple[int, int]] = None
+    for decide_off in decide_candidates:
+        epilogue_off = data.find(_DECIDE_EPILOGUE_SIG, decide_off, decide_off + 0x800)
+        if epilogue_off != -1:
+            chosen = (decide_off, epilogue_off)
+            break
+    if chosen is None:
+        raise PatchError("could not locate LaunchController::decideLaunchMode in this launcher build")
+    decide_off, epilogue_off = chosen
 
+    decide_rva = _offset_to_rva(sections, decide_off)
+    epilogue_rva = _offset_to_rva(sections, epilogue_off)
+    stub = _build_mode_stub(decide_rva, epilogue_rva)
 
-def classify_sites(data: bytes, sections: Sequence[Section], sites: Sequence[PatchSite]) -> Dict[str, str]:
-    states: Dict[str, str] = {}
-    for site in sites:
-        check_len = max(len(site.original), len(site.patched))
-        current = read_at(data, sections, site.rva, check_len)
-        if current.startswith(site.patched):
-            states[site.name] = "patched"
-        elif current.startswith(site.original):
-            states[site.name] = "original"
-        else:
-            states[site.name] = "unknown"
-    return states
+    if _DECIDE_ORIGINAL_RE.match(data, decide_off):
+        states["decideLaunchMode"] = "original"
+    elif data[decide_off:decide_off + len(stub)] == stub:
+        states["decideLaunchMode"] = "patched"
+    else:
+        states["decideLaunchMode"] = "unknown"
+
+    sites = (
+        PatchSite("anyAccountIsValid", any_rva, _ANY_SIG, RET_TRUE),
+        PatchSite("canAddOfflineAccount", can_rva, _CAN_SIG, RET_TRUE),
+        PatchSite("createOfflineAccount gate", gate_rva, gate_original, gate_patch),
+        PatchSite("decideLaunchMode", decide_rva, b"", stub),
+    )
+    return sites, states
 
 
 def make_plan(filename: str, path: Path) -> FilePlan:
     data = path.read_bytes()
-    version = detect_version(data)
-    if version is None:
-        raise PatchError(f"{filename}: could not detect a LunaLauncher version string")
-    if version not in TARGETS or filename not in TARGETS[version]:
-        supported = ", ".join(TARGETS.keys())
-        raise PatchError(f"{filename}: unsupported LunaLauncher version {version!r} (supported: {supported})")
-
+    version = detect_version(data) or "unknown"
     sections = parse_sections(data)
-    sites = build_sites(version, filename)
-    states = classify_sites(data, sections, sites)
+    sites, states = resolve_sites(data, sections)
     return FilePlan(filename, path, version, sites, states)
 
 
@@ -325,7 +424,7 @@ def ensure_original_backup(plan: FilePlan, backup_root: Path) -> Path:
         backup_data = backup.read_bytes()
         try:
             backup_sections = parse_sections(backup_data)
-            backup_states = classify_sites(backup_data, backup_sections, plan.sites)
+            _, backup_states = resolve_sites(backup_data, backup_sections)
         except PatchError as exc:
             raise PatchError(f"existing backup {backup} is unreadable: {exc}") from exc
         if set(backup_states.values()) == {"original"}:
@@ -339,7 +438,7 @@ def ensure_original_backup(plan: FilePlan, backup_root: Path) -> Path:
     # Validate the copy before relying on it.
     backup_data = backup.read_bytes()
     backup_sections = parse_sections(backup_data)
-    states = classify_sites(backup_data, backup_sections, plan.sites)
+    _, states = resolve_sites(backup_data, backup_sections)
     if set(states.values()) != {"original"}:
         raise PatchError(f"backup verification failed for {backup}")
     return backup
@@ -366,7 +465,7 @@ def apply_plan(plan: FilePlan, backup_root: Path) -> None:
         write_at(buf, sections, site.rva, site.patched)
 
     # Verify in memory before touching the file on disk.
-    if set(classify_sites(bytes(buf), sections, plan.sites).values()) != {"patched"}:
+    if set(resolve_sites(bytes(buf), sections)[1].values()) != {"patched"}:
         raise PatchError(f"{plan.filename}: internal verification failed; file left unchanged")
 
     atomic_write(plan.path, bytes(buf))
@@ -374,7 +473,7 @@ def apply_plan(plan: FilePlan, backup_root: Path) -> None:
     # Verify from disk after the atomic replace.
     written = plan.path.read_bytes()
     written_sections = parse_sections(written)
-    if set(classify_sites(written, written_sections, plan.sites).values()) != {"patched"}:
+    if set(resolve_sites(written, written_sections)[1].values()) != {"patched"}:
         raise PatchError(f"{plan.filename}: post-write verification failed")
 
     print(f"  patched: {plan.path}")
@@ -566,12 +665,15 @@ def cmd_restore(launcher_dir: Path, backup_root: Path) -> int:
 
         data = backup.read_bytes()
 
-        # Validate the backup before overwriting the live file.
-        backup_version = detect_version(data)
-        if backup_version in TARGETS and filename in TARGETS[backup_version]:
-            sections = parse_sections(data)
-            sites = build_sites(backup_version, filename)
-            if set(classify_sites(data, sections, sites).values()) != {"original"}:
+        # Validate the backup before overwriting the live file (signature based;
+        # works for any launcher version we can recognise).
+        try:
+            backup_sections = parse_sections(data)
+            _, backup_states = resolve_sites(data, backup_sections)
+        except PatchError as exc:
+            print(f"  [warn] could not validate backup {backup}: {exc}")
+        else:
+            if set(backup_states.values()) != {"original"}:
                 raise PatchError(f"backup {backup} does not contain the expected original bytes")
 
         atomic_write(path, data)
@@ -619,7 +721,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--version",
         action="version",
-        version=f"%(prog)s {TOOL_VERSION} (supports LunaLauncher {', '.join(TARGETS)})",
+        version=f"%(prog)s {TOOL_VERSION} (signature-based; patch sites are located at runtime)",
     )
     return parser
 
