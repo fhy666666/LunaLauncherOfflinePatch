@@ -16,7 +16,7 @@ A patch that allow you add an offline account without having an Microsoft accoun
 
 以下就是Deepseek给我生成的了。
 
-# LunaLauncher License Patch
+# LunaLauncherOfflinePatch
 
 面向 **Windows x64 版 LunaLauncher** 的本地补丁工具，用于移除启动器端的 Microsoft 账号 / Minecraft 游戏所有权门槛，让离线账号可以直接添加并启动。
 
@@ -30,6 +30,7 @@ A patch that allow you add an offline account without having an Microsoft accoun
 |---|---|---|---|
 | `12.0.0-20261219` | 支持 | 支持 | 已测试 |
 | `12.0.0-20261229` | 支持 | 支持 | 已测试 |
+| `v12.0.0-20270102r3` | 支持 | 支持 | 已测试 |
 
 脚本不再按版本号限制：写入前用函数字节特征定位补丁点并核对状态，版本字符串只用于显示和备份目录名。若更新后函数布局变化到特征无法匹配，脚本会报错并保持文件不变。
 
